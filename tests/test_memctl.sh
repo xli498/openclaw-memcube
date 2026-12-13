@@ -46,4 +46,28 @@ EOF
 OPENCLAW_WORKSPACE="$TMP_WS" python3 "$ROOT/scripts/memctl.py" check "Exact title" | grep -q "高度相似（>70%）"
 OPENCLAW_WORKSPACE="$TMP_WS" python3 "$ROOT/scripts/memctl.py" list | grep -q "活跃: 0"
 OPENCLAW_WORKSPACE="$TMP_WS" python3 "$ROOT/scripts/memctl.py" list | grep -q "归档: 1"
+# Code examples are searchable body text, never standalone memories.
+cat > "$TMP_WS/MEMORY.md" <<'EOF'
+## Real
+````markdown
+### Fake
+```
+## Still code
+````
+  ~~~
+# Example
+## Another fake
+  ~~~
+After sample
+# Section
+Outside memory
+### [tag] Next <!-- @status archived -->
+Last body
+EOF
+WS="$TMP_WS"
+run stats | grep -q "总记忆条目:     2"
+run search "Still code" | grep -q "Real"
+run search "After sample" | grep -q "Real"
+run list | grep -q "归档: 1"
+run search "Outside memory" | grep -q "未找到"
 echo "memctl fixture tests passed"

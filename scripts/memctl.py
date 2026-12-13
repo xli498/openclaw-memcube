@@ -69,24 +69,13 @@ def parse_memory_entries() -> list[dict]:
         print(f"⚠️ 无法读取 MEMORY.md: {exc}（已跳过）", file=sys.stderr)
         return []
 
-    # 匹配 ## 或 ### 开头的标题行
-    # group(1): heading level (## or ###)
-    # group(3): optional [tags]
-    # group(4): title text
-    # group(5): optional metadata inside <!-- -->
-    pattern = re.compile(
-        r'^(#{2,3})\s+'                           # heading level
-        r'(?:\[([^\]]*)\]\s*)?'                   # optional [tags]
-        r'(.+?)'                                   # title (non-greedy)
-        r'(?:\s*<!--\s*(.*?)\s*-->)?'             # optional <!-- @metadata -->
-        r'\s*$',                                   # end of line
-        re.MULTILINE
-    )
-
+    # 一级标题仅作为分区边界。围栏代码保留在正文里，示例标题不建条目。
+    headings = list(_memory_headings(content))
     entries = []
-
-    for match in pattern.finditer(content):
+    for index, match in enumerate(headings):
         heading_level = len(match.group(1))
+        if heading_level == 1:
+            continue
         tags_str = match.group(2) or ""
         title = match.group(3).strip()
         metadata_str = match.group(4) or ""
@@ -98,7 +87,8 @@ def parse_memory_entries() -> list[dict]:
         metadata = _parse_metadata(metadata_str)
 
         # 获取该条目后的内容
-        body = _extract_body(content, match.end())
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
+        body = content[match.end():end]
 
         entries.append({
             "heading_level": heading_level,
@@ -107,7 +97,7 @@ def parse_memory_entries() -> list[dict]:
             "metadata": metadata,
             "body": body.strip(),
             "start_pos": match.start(),
-            "end_pos": match.end() + len(body),
+            "end_pos": end,
         })
 
     return entries
@@ -123,19 +113,28 @@ def _parse_metadata(meta_str: str) -> dict:
     return meta
 
 
-def _extract_body(content: str, start: int) -> str:
-    """提取标题后的正文，到下一个条目标题为止。
-
-    任何 ## / ### 标题都会终止当前正文：## 条目必须被其后的 ### 子条目
-    终止，否则 L3 子条目内容会被父条目正文吞并（注意 `#{1,2}` 匹配不了
-    `###`，回溯后第三个 # 不是空白字符）。
-    """
-    rest = content[start:]
-    stop_pattern = re.compile(r'\n#{1,3}\s')
-    stop_match = stop_pattern.search(rest)
-    if stop_match:
-        return rest[:stop_match.start()]
-    return rest
+def _memory_headings(content: str):
+    """逐行识别标题，避免跨行读取标签、元数据或代码示例。"""
+    heading = re.compile(
+        r'^(#{1,3})[ \t]+(?:\[([^\]\n]*)\][ \t]*)?'
+        r'(.+?)(?:[ \t]*<!--[ \t]*(.*?)[ \t]*-->)?[ \t]*$',
+        re.MULTILINE,
+    )
+    fence = None
+    offset = 0
+    for line in content.splitlines(keepends=True):
+        if fence:
+            if fence.fullmatch(line.rstrip("\n")):
+                fence = None
+        else:
+            opener = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+            if opener and not (opener[1][0] == "`" and "`" in opener[2]):
+                marker = opener[1]
+                # 闭合围栏须同字符，且长度不短于开头。
+                fence = re.compile(r" {0,3}" + marker + marker[0] + r"*[ \t]*")
+            elif match := heading.match(content, offset):
+                yield match
+        offset += len(line)
 
 
 def _ngram_similarity(a: str, b: str, n: int = 2) -> float:
