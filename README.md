@@ -54,7 +54,7 @@ OPENCLAW_WORKSPACE=/path/to/your/workspace python3 scripts/memctl.py stats
 
 安装到 `~/.openclaw/workspace/skills/memcube` 后，以下示例从
 `~/.openclaw/workspace` 目录执行；克隆目录试用时，将命令中的
-`skills/memcube/` 替换为当前目录下的 `scripts/`。
+`skills/memcube/scripts/` 替换为 `scripts/`。
 
 ## 使用指南
 
@@ -97,6 +97,19 @@ python3 skills/memcube/scripts/memctl.py stats
 
 # 输出总条目、active/outdated/archived、已确认条目、L2/L3 数量和标签分布。
 ```
+
+### 按行号复核长期记忆
+
+在仓库根目录运行以下示例，只读取夹具的 `MEMORY.md`。
+
+```bash
+OPENCLAW_WORKSPACE=fixtures/demo-workspace python3 scripts/memctl.py audit
+OPENCLAW_WORKSPACE=fixtures/demo-workspace python3 scripts/memctl.py audit --days 90 --as-of 2026-12-01 --json
+```
+
+检查正文是否为空、活跃标题是否重复（忽略大小写与多余空白）、来源、置信度、状态和日期。跳过过时与归档条目。缺省按本地日期检查，不设复核周期。`--days 90` 表示从上次更新（缺省取创建日）满 90 天后提示人工复核。提示不代表记忆已失效，不会改变任何文件。
+
+输出不含标题、正文、标签或来源原文。JSON 的 `findings` 数组包含从 1 开始的行号 `line` 和原因码 `issues`。默认检查完成返回 0，增加 `--strict` 后有待复核条目时返回 1。文件缺失或不可读返回 2，避免将读取失败当成正常空库。
 
 ## 记忆记录格式
 

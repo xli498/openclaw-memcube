@@ -10,6 +10,7 @@ MemOS MemCube 理念的 OpenClaw 轻量实现
   evolve-dry-run    检查 L1→L2 演化候选
   evolve            分析 L1 中可演化的候选话题
   stats             统计概览
+  audit             只读元数据与时效复核
 
 设计原则:
 - 零外部依赖（纯 Python 标准库）
@@ -17,11 +18,13 @@ MemOS MemCube 理念的 OpenClaw 轻量实现
 - 不修改文件（add 由 agent 手动写入）
 """
 
+import argparse
+import json
 import re
 import sys
 import os
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 
 WORKSPACE = os.environ.get("OPENCLAW_WORKSPACE", os.path.expanduser("~/.openclaw/workspace"))
 MEMORY_MD = os.path.join(WORKSPACE, "MEMORY.md")
@@ -50,29 +53,33 @@ def _daily_note_files():
     return sorted(files, reverse=True)
 
 
-def parse_memory_entries() -> list[dict]:
+def parse_memory_entries(*, strict=False) -> list[dict]:
     """解析 MEMORY.md 中的所有记忆条目。
     兼容两种格式：
       ### [标签1,标签2] 标题  <!-- @key value @key2 value2 -->  (新)
       ## 标题  (旧，无元数据)
     """
-    if not os.path.exists(MEMORY_MD):
+    if not strict and not os.path.exists(MEMORY_MD):
         return []
 
     try:
         with open(MEMORY_MD, "r", encoding="utf-8") as f:
             content = f.read()
     except UnicodeDecodeError:
+        if strict:
+            raise
         print("⚠️ MEMORY.md 非 UTF-8 编码，无法解析（已跳过）", file=sys.stderr)
         return []
     except OSError as exc:
+        if strict:
+            raise
         print(f"⚠️ 无法读取 MEMORY.md: {exc}（已跳过）", file=sys.stderr)
         return []
 
     # 一级标题仅作为分区边界。围栏代码保留在正文里，示例标题不建条目。
     headings = list(_memory_headings(content))
     entries = []
-    for index, match in enumerate(headings):
+    for index, (line, match) in enumerate(headings):
         heading_level = len(match.group(1))
         if heading_level == 1:
             continue
@@ -87,7 +94,7 @@ def parse_memory_entries() -> list[dict]:
         metadata = _parse_metadata(metadata_str)
 
         # 获取该条目后的内容
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
+        end = headings[index + 1][1].start() if index + 1 < len(headings) else len(content)
         body = content[match.end():end]
 
         entries.append({
@@ -96,6 +103,7 @@ def parse_memory_entries() -> list[dict]:
             "tags": tags,
             "metadata": metadata,
             "body": body.strip(),
+            "line": line,
             "start_pos": match.start(),
             "end_pos": end,
         })
@@ -122,7 +130,7 @@ def _memory_headings(content: str):
     )
     fence = None
     offset = 0
-    for line in content.splitlines(keepends=True):
+    for number, line in enumerate(content.splitlines(keepends=True), 1):
         if fence:
             if fence.fullmatch(line.rstrip("\n")):
                 fence = None
@@ -133,7 +141,7 @@ def _memory_headings(content: str):
                 # 闭合围栏须同字符，且长度不短于开头。
                 fence = re.compile(r" {0,3}" + marker + marker[0] + r"*[ \t]*")
             elif match := heading.match(content, offset):
-                yield match
+                yield number, match
         offset += len(line)
 
 
@@ -437,15 +445,109 @@ def cmd_stats():
 
 # ─── main ─────────────────────────────────────────
 
+CHECKS = {
+    "empty": "正文为空",
+    "duplicate_title": "活跃标题重复",
+    "missing_source": "缺少来源",
+    "invalid_status": "状态未识别",
+    "invalid_confidence": "置信度缺失或未识别",
+    "missing_date": "缺少创建及更新日期",
+    "invalid_date": "日期格式或日历日期无效",
+    "future_date": "日期晚于检查日",
+    "reversed_dates": "更新日期早于创建日期",
+    "review_due": "已达到指定复核间隔",
+}
+
+
+def audit_entries(entries, as_of, days):
+    """Return locations and fixed reason codes only, never memory content."""
+    active = [entry for entry in entries
+              if entry["metadata"].get("status") not in {"outdated", "archived"}]
+    titles = Counter(" ".join(e["title"].casefold().split()) for e in active)
+    findings = []
+    for entry in active:
+        meta = entry["metadata"]
+        issues = []
+        if not entry["body"]:
+            issues.append("empty")
+        if titles[" ".join(entry["title"].casefold().split())] > 1:
+            issues.append("duplicate_title")
+        if not meta.get("source"):
+            issues.append("missing_source")
+        if meta.get("status", "active") != "active":
+            issues.append("invalid_status")
+        if meta.get("confidence") not in {"verified", "inferred", "speculative"}:
+            issues.append("invalid_confidence")
+
+        dates = {}
+        for key in ("created", "updated"):
+            if key not in meta:
+                continue
+            raw = meta[key]
+            try:
+                value = date.fromisoformat(raw)
+                if value.isoformat() != raw:
+                    raise ValueError
+            except ValueError:
+                issues.append("invalid_date")
+                break
+            dates[key] = value
+        if "invalid_date" not in issues:
+            if not dates:
+                issues.append("missing_date")
+            elif max(dates.values()) > as_of:
+                issues.append("future_date")
+            elif len(dates) == 2 and dates["updated"] < dates["created"]:
+                issues.append("reversed_dates")
+            elif days and (as_of - max(dates.values())).days >= days:
+                issues.append("review_due")
+        if issues:
+            findings.append({"line": entry["line"], "issues": issues})
+    return {"as_of": as_of.isoformat(), "days": days, "checked": len(active),
+            "excluded": len(entries) - len(active), "findings": findings}
+
+
+def cmd_audit(args):
+    parser = argparse.ArgumentParser(prog="memctl.py audit", description="只读检查 MEMORY.md")
+    parser.add_argument("--days", type=int, help="满多少天提示复核，默认不按天数提醒")
+    parser.add_argument("--as-of", type=date.fromisoformat, default=date.today(), help="检查日 YYYY-MM-DD")
+    parser.add_argument("--json", action="store_true", help="仅输出统计、行号和原因码")
+    parser.add_argument("--strict", action="store_true", help="有待复核条目时返回 1")
+    options = parser.parse_args(args)
+    if options.days is not None and options.days < 1:
+        parser.error("--days 必须为正整数")
+    try:
+        entries = parse_memory_entries(strict=True)
+    except (OSError, UnicodeDecodeError):
+        if options.json:
+            print(json.dumps({"error": "memory_unreadable"}))
+        else:
+            print("无法读取 MEMORY.md，请检查工作区、权限和 UTF-8 编码。", file=sys.stderr)
+        return 2
+    report = audit_entries(entries, options.as_of, options.days)
+    if options.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(f"检查日 {report['as_of']} · 检查 {report['checked']} 条 · "
+              f"跳过过时或归档 {report['excluded']} 条 · 待复核 {len(report['findings'])} 条")
+        for item in report["findings"]:
+            reasons = "、".join(CHECKS[code] for code in item["issues"])
+            print(f"MEMORY.md:{item['line']}  {reasons}")
+    return int(options.strict and bool(report["findings"]))
+
+
 def main():
     if len(sys.argv) < 2:
         print("用法: memctl.py <命令> [参数]")
-        print("命令: check | search | list | evolve-dry-run | evolve | stats")
+        print("命令: check | search | list | evolve-dry-run | evolve | stats | audit")
         print("示例: python3 skills/memcube/scripts/memctl.py check '用户偏好 DeepSeek'")
         sys.exit(1)
 
     cmd = sys.argv[1]
     args = sys.argv[2:]
+
+    if cmd == "audit":
+        sys.exit(cmd_audit(args))
 
     commands = {
         "check": lambda: cmd_check(" ".join(args)),
@@ -466,7 +568,7 @@ def main():
         commands[cmd]()
     else:
         print(f"❌ 未知命令: {cmd}")
-        print("可用命令: check | search | list | evolve-dry-run | evolve | stats")
+        print("可用命令: check | search | list | evolve-dry-run | evolve | stats | audit")
         sys.exit(1)
 
 

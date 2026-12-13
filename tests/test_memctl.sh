@@ -70,4 +70,38 @@ run search "Still code" | grep -q "Real"
 run search "After sample" | grep -q "Real"
 run list | grep -q "归档: 1"
 run search "Outside memory" | grep -q "未找到"
+# Audit must return line numbers, without leaking titles, bodies, tags or sources.
+cat > "$TMP_WS/MEMORY.md" <<'EOF'
+# Notes
+## Private-title <!-- @source private@example.org @created 2026-02-01 @confidence verified -->
+Private-body
+### PRIVATE-TITLE <!-- @updated 2026-02-29 -->
+## Old <!-- @status archived -->
+## Healthy <!-- @source user @confidence verified @updated 2026-03-02 -->
+Content
+EOF
+cp "$TMP_WS/MEMORY.md" "$TMP_WS/original"
+run audit --as-of 2026-03-03 --days 30 --json > "$TMP_WS/report"
+python3 - "$TMP_WS/report" <<'CHECK'
+import json
+import sys
+from pathlib import Path
+
+output = Path(sys.argv[1]).read_text()
+assert "private" not in output.lower()
+report = json.loads(output)
+assert (report["checked"], report["excluded"]) == (3, 1)
+first, second = report["findings"]
+assert first == {"line": 2, "issues": ["duplicate_title", "review_due"]}
+assert second["line"] == 4 and "invalid_date" in second["issues"]
+CHECK
+rc=0
+run audit --strict > /dev/null || rc=$?
+test "$rc" -eq 1
+cmp "$TMP_WS/MEMORY.md" "$TMP_WS/original"
+WS="$TMP_WS/no-such-dir"
+rc=0
+run audit --json > "$TMP_WS/error" || rc=$?
+test "$rc" -eq 2
+grep -q memory_unreadable "$TMP_WS/error"
 echo "memctl fixture tests passed"
