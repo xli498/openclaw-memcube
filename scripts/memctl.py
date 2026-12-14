@@ -11,6 +11,7 @@ MemOS MemCube 理念的 OpenClaw 轻量实现
   evolve            分析 L1 中可演化的候选话题
   stats             统计概览
   audit             只读元数据与时效复核
+  review FILE       只读复核外部任务的记忆候选
 
 设计原则:
 - 零外部依赖（纯 Python 标准库）
@@ -205,7 +206,7 @@ def cmd_check(query: str):
     results.sort(key=lambda x: x[0], reverse=True)
 
     if not results:
-        print("✅ 未发现相似记忆，可以安全写入")
+        print("未发现相似记忆，仍需人工核验来源和时效。")
         return
 
     print(f"🔍 发现 {len(results)} 条可能相关的记忆:\n")
@@ -536,16 +537,78 @@ def cmd_audit(args):
     return int(options.strict and bool(report["findings"]))
 
 
+def cmd_review(args):
+    """Inspect a handoff without echoing any memory, task or candidate text."""
+    parser = argparse.ArgumentParser(prog="memctl.py review")
+    parser.add_argument("candidate")
+    options = parser.parse_args(args)
+    try:
+        with open(options.candidate, "rb") as f:
+            raw = f.read(16385)
+        if len(raw) > 16384:
+            raise ValueError
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or set(data) != {
+            "source", "level", "status", "completed_at", "roles",
+            "confidence", "expires_at", "summary",
+        }:
+            raise ValueError
+        if (data["level"] != "L1" or data["status"] != "pending_review"
+                or not re.fullmatch(r"task:[a-zA-Z0-9_-]{8,64}", data["source"])):
+            raise ValueError
+        roles = data["roles"]
+        if (not isinstance(roles, list) or not 2 <= len(roles) <= 8
+                or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", r) for r in roles)
+                or len(set(roles)) != len(roles)):
+            raise ValueError
+        when = datetime.fromisoformat(data["completed_at"].replace("Z", "+00:00"))
+        if when.tzinfo is None or not isinstance(data["summary"], str) or len(data["summary"]) > 1000:
+            raise ValueError
+        summary = data["summary"].strip()
+        confidence = data["confidence"]
+        if confidence is not None and (
+            type(confidence) not in (int, float) or not 0 <= confidence <= 1
+        ):
+            raise ValueError
+        expiry = data["expires_at"]
+        if expiry is not None:
+            expiry = date.fromisoformat(expiry)
+        entries = parse_memory_entries(strict=True)
+    except (ValueError, OSError, AttributeError, TypeError, RecursionError, OverflowError):
+        print("候选格式无效或 MEMORY.md 无法读取，未进行复核。", file=sys.stderr)
+        return 2
+
+    issues = []
+    if not summary:
+        issues.append("missing_summary")
+    if confidence is None:
+        issues.append("missing_confidence")
+    if expiry is None:
+        issues.append("missing_expiry")
+    elif expiry <= date.today() or expiry <= when.date():
+        issues.append("expired")
+    if when > datetime.now(when.tzinfo):
+        issues.append("future_source")
+    matches = [e["line"] for e in entries if summary and
+               _simple_similarity(summary, e["title"], e["body"]) > 0.08]
+    if matches:
+        issues.append("possible_duplicate")
+    print(json.dumps({"issues": issues, "similar_lines": matches, "requires_human_review": True}))
+    return int(bool(issues))
+
+
 def main():
     if len(sys.argv) < 2:
         print("用法: memctl.py <命令> [参数]")
-        print("命令: check | search | list | evolve-dry-run | evolve | stats | audit")
+        print("命令: check | search | list | evolve-dry-run | evolve | stats | audit | review")
         print("示例: python3 skills/memcube/scripts/memctl.py check '用户偏好 DeepSeek'")
         sys.exit(1)
 
     cmd = sys.argv[1]
     args = sys.argv[2:]
 
+    if cmd == "review":
+        sys.exit(cmd_review(args))
     if cmd == "audit":
         sys.exit(cmd_audit(args))
 
@@ -568,7 +631,7 @@ def main():
         commands[cmd]()
     else:
         print(f"❌ 未知命令: {cmd}")
-        print("可用命令: check | search | list | evolve-dry-run | evolve | stats | audit")
+        print("可用命令: check | search | list | evolve-dry-run | evolve | stats | audit | review")
         sys.exit(1)
 
 

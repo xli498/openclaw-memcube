@@ -150,6 +150,29 @@ OPENCLAW_WORKSPACE=fixtures/demo-workspace python3 scripts/memctl.py audit --day
 只读 Markdown 诊断参考；任何生产接入都必须由使用者在自己的运行环境中审查、
 配置并验证。
 
+## 复核协作任务的记忆候选
+
+多智能体协作完成后，可以只导出任务来源、角色和时间。以下为虚构示例，原始需求、模型输出和聊天内容都不需要传入。把 JSON 存为本机的 `candidate.json`，放在 Git 工作树外。
+
+```json
+{
+  "source": "task:example001",
+  "level": "L1",
+  "status": "pending_review",
+  "completed_at": "2025-01-01T12:00:00.000Z",
+  "roles": ["plan", "draft", "review"],
+  "confidence": null,
+  "expires_at": null,
+  "summary": ""
+}
+```
+
+```bash
+OPENCLAW_WORKSPACE=fixtures/demo-workspace python3 scripts/memctl.py review /path/to/candidate.json
+```
+
+首次运行会提示缺少摘要、置信度和复核日期。核对原始证据并脱敏后，手动填写 `summary`（最多 1000 字）、`confidence`（0 到 1）和 `expires_at`（未来的 YYYY-MM-DD）。再运行相同命令检查可能重复的记忆行号。退出码 1 表示有待处理项，2 表示输入或工作区不可读，0 表示自动检查未发现问题。结果不回显原文，所有情况都仍需人工确认。工具不会连接外部服务、写入记忆或批准升级，长期记忆只由现有主写入通道维护。
+
 ## License
 
 MIT

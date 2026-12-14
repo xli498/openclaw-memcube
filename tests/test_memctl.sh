@@ -105,3 +105,28 @@ run audit --json > "$TMP_WS/error" || rc=$?
 test "$rc" -eq 2
 grep -q memory_unreadable "$TMP_WS/error"
 echo "memctl fixture tests passed"
+
+# External candidate handoff must be read-only, including on failure.
+printf '## NEVER_ECHO_ME\nprivate body\n' > "$TMP_WS/MEMORY.md"
+cp "$TMP_WS/MEMORY.md" "$TMP_WS/before.md"
+review() { OPENCLAW_WORKSPACE="$TMP_WS" python3 "$ROOT/scripts/memctl.py" review "$TMP_WS/input.json"; }
+cat > "$TMP_WS/input.json" <<'EOF'
+{"source":"task:example001","level":"L1","status":"pending_review","roles":["plan","review"],"completed_at":"2025-01-01T00:00:00.000Z","summary":"","confidence":null,"expires_at":null}
+EOF
+status=0
+report="$(review)" || status=$?
+test "$status" -eq 1
+grep -q 'missing_summary' <<<"$report"
+sed -i 's/"summary":""/"summary":"NEVER_ECHO_ME"/;s/"confidence":null/"confidence":0.8/;s/"expires_at":null/"expires_at":"2099-01-01"/' "$TMP_WS/input.json"
+status=0
+report="$(review)" || status=$?
+test "$status" -eq 1
+grep -q 'possible_duplicate' <<<"$report"
+! grep -q 'NEVER_ECHO_ME\|private body\|example001' <<<"$report"
+sed -i 's/NEVER_ECHO_ME/全新示例/' "$TMP_WS/input.json"
+review | grep -q '"requires_human_review": true'
+sed -i 's/0.8/true/' "$TMP_WS/input.json"
+status=0
+review 2>/dev/null || status=$?
+test "$status" -eq 2
+cmp "$TMP_WS/MEMORY.md" "$TMP_WS/before.md"
