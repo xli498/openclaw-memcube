@@ -130,3 +130,33 @@ status=0
 review 2>/dev/null || status=$?
 test "$status" -eq 2
 cmp "$TMP_WS/MEMORY.md" "$TMP_WS/before.md"
+
+# Explicit semantics, legacy compatibility and distinct task evidence.
+WS="$TMP_WS"
+cat > "$WS/MEMORY.md" <<'EOF'
+# Section
+### old-style
+Example
+## topic <!-- @level L1 @scope project:a @source_task task:a @confidence verified -->
+Example
+### topic <!-- @level L1 @scope project:a @source_task task:a @confidence verified -->
+Example
+### topic <!-- @level L1 @scope project:b @source_task task:b @confidence verified -->
+Example
+### topic <!-- @level L1 @scope project:a @source_task task:c @confidence verified -->
+Example
+## skill <!-- @level L3 -->
+Example
+EOF
+run search skill | grep -Fq '[L3] skill'
+run list | grep -Fq '[L2]'
+run stats | grep -Fq 'L1 条目: 4'
+run audit --json | python3 -c 'import json,sys;assert json.load(sys.stdin)["levels"]=={"L1":4,"L2":1,"L3":1,"unknown":0}'
+run evolve --tasks | python3 -c 'import json,sys; assert json.load(sys.stdin)["candidates"]==[{"level":"L1","tasks":2,"lines":[4,10]}]'
+sed -i 's/"confidence":true/"confidence":"verified"/' "$TMP_WS/input.json"
+review | grep -q 'requires_human_review'
+mkdir -p "$WS/memory"
+echo "repeated repeated" > "$WS/memory/2099-01-01.md"
+! run evolve | grep -q "'repeated'"
+echo repeated > "$WS/memory/2099-01-02.md"
+run evolve | grep -q "'repeated'"

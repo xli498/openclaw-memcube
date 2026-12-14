@@ -171,7 +171,18 @@ OPENCLAW_WORKSPACE=fixtures/demo-workspace python3 scripts/memctl.py audit --day
 OPENCLAW_WORKSPACE=fixtures/demo-workspace python3 scripts/memctl.py review /path/to/candidate.json
 ```
 
-首次运行会提示缺少摘要、置信度和复核日期。核对原始证据并脱敏后，手动填写 `summary`（最多 1000 字）、`confidence`（0 到 1）和 `expires_at`（未来的 YYYY-MM-DD）。再运行相同命令检查可能重复的记忆行号。退出码 1 表示有待处理项，2 表示输入或工作区不可读，0 表示自动检查未发现问题。结果不回显原文，所有情况都仍需人工确认。工具不会连接外部服务、写入记忆或批准升级，长期记忆只由现有主写入通道维护。
+首次运行会提示缺少摘要、置信度和复核日期。核对原始证据并脱敏后，手动填写 `summary`（最多 1000 字）、`confidence`（verified、inferred、speculative，兼容旧版 0 到 1 数值）和 `expires_at`（未来的 YYYY-MM-DD）。再运行相同命令检查可能重复的记忆行号。退出码 1 表示有待处理项，2 表示输入或工作区不可读，0 表示自动检查未发现问题。结果不回显原文，所有情况都仍需人工确认。工具不会连接外部服务、写入记忆或批准升级，长期记忆只由现有主写入通道维护。
+
+## 记忆层级与跨任务证据
+
+在 MEMORY.md 中，`#` 只分区。`##` 和 `###` 的条目默认按 L2 处理。过去用 `###` 表示 L3 的条目请手动补上 `@level L3`，保留原文。list、search、stats 和 audit 使用同一层级解释。audit 的 levels 包含全部条目，过时和归档条目仍跳过质量检查。
+
+```markdown
+### 每次发布前核对样例 <!-- @id note-001 @scope project:demo @level L1 @source_task task:example001 @confidence verified @source user @created 2026-01-01 -->
+- 仅保留核实过的脱敏结论。
+```
+
+`python3 scripts/memctl.py evolve --tasks` 按作用域、层级、规范化标题分组，只计有效且 verified 的独立来源任务，同一任务只计一次。L1 满 2 项、L2 满 3 项列为人工复核候选，仅输出层级、数量和行号。没有自动升级或写入。普通 evolve 仍扫描最近七份日记，同一日重复短语只计一次。
 
 ## License
 

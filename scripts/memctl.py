@@ -93,6 +93,10 @@ def parse_memory_entries(*, strict=False) -> list[dict]:
 
         # 解析元数据
         metadata = _parse_metadata(metadata_str)
+        # Heading depth is formatting. Only explicit metadata can designate L3.
+        level = metadata.get("level", "L2")
+        if level not in ("L1", "L2", "L3"):
+            level = "unknown"
 
         # 获取该条目后的内容
         end = headings[index + 1][1].start() if index + 1 < len(headings) else len(content)
@@ -100,6 +104,7 @@ def parse_memory_entries(*, strict=False) -> list[dict]:
 
         entries.append({
             "heading_level": heading_level,
+            "level": level,
             "title": title,
             "tags": tags,
             "metadata": metadata,
@@ -171,7 +176,7 @@ def _keyword_match(query: str, text: str) -> float:
 
 
 def _simple_similarity(query: str, title: str, body: str) -> float:
-    """综合相似度：标题匹配权重 0.6 + 关键词匹配权重 0.4"""
+    """综合标题、正文关键词和短摘录的相似度。"""
     if query.strip().casefold() == title.strip().casefold():
         return 1.0
     # 标题 n-gram 相似度（短文本，更精确）
@@ -264,7 +269,7 @@ def cmd_search(keyword: str):
         confidence = entry["metadata"].get("confidence", "?")
         created = entry["metadata"].get("created", "?")
         status = entry["metadata"].get("status", "active")
-        level = "L2" if entry["heading_level"] == 2 else "L3"
+        level = entry["level"]
 
         print(f"  [{level}] {entry['title']} (匹配 {count} 次)")
         tag_str = ', '.join(entry['tags']) if entry['tags'] else '(无)'
@@ -299,7 +304,7 @@ def cmd_list():
         confidence = entry["metadata"].get("confidence", "legacy" if not entry["metadata"] else "?")
         created = entry["metadata"].get("created", "?")
         status_icon = "🟢" if status == "active" else "🔴" if status == "outdated" else "⚡"
-        print(f"{status_icon}   {confidence:10} {created:12} {entry['title'][:42]}")
+        print(f"{status_icon} [{entry['level']}] {confidence:10} {created:12} {entry['title'][:42]}")
 
     if outdated:
         print(f"\n⚠️  {len(outdated)} 条过时记忆待清理")
@@ -369,14 +374,13 @@ def cmd_evolve():
         except UnicodeDecodeError:
             print(f"⚠️ 跳过非 UTF-8 daily note: {fname}")
             continue
-        file_contents[fname] = content
-
         if "[✓ 已演化]" in content:
             continue
+        file_contents[fname] = content
 
         # 提取中文关键短语
         phrases = re.findall(r'[\u4e00-\u9fff\w#@./-]{4,30}', content)
-        for p in phrases:
+        for p in sorted(set(phrases)):
             if re.match(r'^[\d\-.:/#@_]{4,}$', p):
                 continue
             all_keywords[p.strip()] += 1
@@ -399,6 +403,28 @@ def cmd_evolve():
     print(f"💡 建议: 将这些重复话题提炼为 L2 记忆写入 MEMORY.md")
 
 
+def level_counts(entries):
+    counts = Counter(entry["level"] for entry in entries)
+    return {k: counts[k] for k in ("L1", "L2", "L3", "unknown")}
+
+
+def task_evidence(entries):
+    """Group by topic and scope without printing memory text or identifiers."""
+    groups = {}
+    for entry in entries:
+        meta = entry["metadata"]
+        source = meta.get("source_task")
+        if (meta.get("status", "active") != "active" or not source or not meta.get("scope")
+                or meta.get("confidence") != "verified" or entry["level"] not in ("L1", "L2")):
+            continue
+        topic = " ".join(entry["title"].casefold().split())
+        key = (meta["scope"], entry["level"], topic)
+        groups.setdefault(key, {}).setdefault(source, entry["line"])
+    return [{"level": level, "lines": list(sources.values()), "tasks": len(sources)}
+            for (_, level, _), sources in groups.items()
+            if len(sources) >= (2 if level == "L1" else 3)]
+
+
 def cmd_stats():
     """统计概览"""
     entries = parse_memory_entries()
@@ -414,8 +440,7 @@ def cmd_stats():
         all_tags.extend(e["tags"])
 
     tag_counts = Counter(all_tags)
-    l2 = sum(1 for e in entries if e["heading_level"] == 2)
-    l3 = sum(1 for e in entries if e["heading_level"] == 3)
+    levels = level_counts(entries)
 
     print("🧠 MemCube 记忆统计")
     print("=" * 40)
@@ -425,8 +450,8 @@ def cmd_stats():
     print(f"  归档:           {len(archived)} 📦")
     print(f"  旧格式(无元数据): {len(legacy)} ⚡")
     print(f"  已确认:         {len(verified)} ✅")
-    print(f"  L2 条目 (##):   {l2}")
-    print(f"  L3 条目 (###):  {l3}")
+    for level, count in levels.items():
+        print(f"  {level} 条目: {count}")
 
     if tag_counts:
         print(f"\n📊 标签分布 (Top 10):")
@@ -450,6 +475,8 @@ CHECKS = {
     "empty": "正文为空",
     "duplicate_title": "活跃标题重复",
     "missing_source": "缺少来源",
+    "invalid_level": "层级未识别",
+    "duplicate_id": "记忆编号重复",
     "invalid_status": "状态未识别",
     "invalid_confidence": "置信度缺失或未识别",
     "missing_date": "缺少创建及更新日期",
@@ -464,14 +491,22 @@ def audit_entries(entries, as_of, days):
     """Return locations and fixed reason codes only, never memory content."""
     active = [entry for entry in entries
               if entry["metadata"].get("status") not in {"outdated", "archived"}]
-    titles = Counter(" ".join(e["title"].casefold().split()) for e in active)
+    def topic(entry):
+        return (entry["metadata"].get("scope"), " ".join(entry["title"].casefold().split()))
+
+    titles = Counter(topic(e) for e in active)
+    ids = Counter(e["metadata"].get("id") for e in active)
     findings = []
     for entry in active:
         meta = entry["metadata"]
         issues = []
         if not entry["body"]:
             issues.append("empty")
-        if titles[" ".join(entry["title"].casefold().split())] > 1:
+        if entry["level"] == "unknown":
+            issues.append("invalid_level")
+        if meta.get("id") and ids[meta["id"]] > 1:
+            issues.append("duplicate_id")
+        if titles[topic(entry)] > 1:
             issues.append("duplicate_title")
         if not meta.get("source"):
             issues.append("missing_source")
@@ -504,7 +539,7 @@ def audit_entries(entries, as_of, days):
                 issues.append("review_due")
         if issues:
             findings.append({"line": entry["line"], "issues": issues})
-    return {"as_of": as_of.isoformat(), "days": days, "checked": len(active),
+    return {"levels": level_counts(entries), "as_of": as_of.isoformat(), "days": days, "checked": len(active),
             "excluded": len(entries) - len(active), "findings": findings}
 
 
@@ -531,6 +566,7 @@ def cmd_audit(args):
     else:
         print(f"检查日 {report['as_of']} · 检查 {report['checked']} 条 · "
               f"跳过过时或归档 {report['excluded']} 条 · 待复核 {len(report['findings'])} 条")
+        print("全部条目层级", report["levels"])
         for item in report["findings"]:
             reasons = "、".join(CHECKS[code] for code in item["issues"])
             print(f"MEMORY.md:{item['line']}  {reasons}")
@@ -566,7 +602,7 @@ def cmd_review(args):
             raise ValueError
         summary = data["summary"].strip()
         confidence = data["confidence"]
-        if confidence is not None and (
+        if confidence not in (None, "verified", "inferred", "speculative") and (
             type(confidence) not in (int, float) or not 0 <= confidence <= 1
         ):
             raise ValueError
@@ -607,6 +643,14 @@ def main():
     cmd = sys.argv[1]
     args = sys.argv[2:]
 
+    if cmd == "evolve" and args == ["--tasks"]:
+        try:
+            entries = parse_memory_entries(strict=True)
+        except (OSError, UnicodeDecodeError):
+            print("无法读取 MEMORY.md", file=sys.stderr)
+            sys.exit(2)
+        print(json.dumps({"candidates": task_evidence(entries), "requires_human_review": True}))
+        return
     if cmd == "review":
         sys.exit(cmd_review(args))
     if cmd == "audit":

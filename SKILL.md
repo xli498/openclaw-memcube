@@ -34,7 +34,7 @@ L3 世界观 (Models)    →  skills/ + CORE_RULES.md  → 可执行的技能、
 每条 MEMORY.md 中的记忆使用以下结构：
 
 ```markdown
-### [标签] 记忆标题                                    <!-- @confidence @created @updated @source -->
+### [标签] 记忆标题                                    <!-- @id example-1 @level L2 @scope project:demo @source_task task:example001 @confidence verified @created 2026-01-01 @source user -->
 - 核心事实或决策
 - 关键细节（如有）
 - 关联: [相关记忆标题] | 技能: skill-name
@@ -93,11 +93,13 @@ L3 世界观 (Models)    →  skills/ + CORE_RULES.md  → 可执行的技能、
 
 ### 冲突裁决（resolve）
 
-当新信息与旧记忆矛盾：
-1. 以**更新时间更近**的一方为准
-2. 如果来自用户直接口述（@source: user）→ 覆盖旧记录
-3. 如果来自推断（@source: observed/derived）→ 标记旧记忆 @status: outdated，追加新记忆
-4. 在旧记忆上加 `> ⚠️ 已过时，被 [新记忆标题] 覆盖 — YYYY-MM-DD`
+先区分作用域，个人、不同项目或不同时间段的事实可以并存。同一作用域内：
+
+1. 优先核对用户明确更正、原始证据和已验证来源。单次模型推断不能覆盖已核实事实。
+2. 证据相当时再比较适用时间和更新日期。无法判断时保留两条并请求人工裁决。
+3. 裁决后由宿主唯一写入通道保留旧记录、来源、变更理由和时间。工具本身只读。
+
+标题深度只表示排版。`##` 和 `###` 未标注时均按 L2，使用 `@level L1|L2|L3` 指定语义层。详见 [记忆格式](references/memory-schema.md)。
 
 ### 记忆检索（search）
 
